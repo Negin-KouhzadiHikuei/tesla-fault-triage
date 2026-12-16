@@ -3,6 +3,14 @@ from enum import Enum
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
+SAFETY_ALERT_CODES = {
+    "BRK_a001",
+    "BRK_w003",
+    "EPAS_a191",
+    "EPAS_w202",
+    "ABS_w002",
+    "ESP_w003",
+}
 class UrgencyTag(str, Enum):
     SAFETY_URGENT = "safety_urgent"
     SOON = "soon"
@@ -76,4 +84,16 @@ class TriageResult(BaseModel):
                     "Potential steering safety complaints cannot be routine"
                 )
 
+
+        if (
+            self.vehicle_alert_code in SAFETY_ALERT_CODES
+            and self.urgency_tag == UrgencyTag.ROUTINE
+        ):
+            raise ValueError(
+                "Safety alert codes cannot be routine"
+            )
+
         return self
+
+
+

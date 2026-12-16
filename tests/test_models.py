@@ -104,3 +104,17 @@ def test_steering_complaint_with_none_code_is_not_routine():
                 "No warning light is showing, and there is no rush."
             ),
         )
+
+
+def test_safety_alert_code_cannot_be_routine():
+    with pytest.raises(
+        ValidationError,
+        match="Safety alert codes cannot be routine",
+    ):
+        TriageResult(
+            message_id="MSG-10009",
+            urgency_tag=UrgencyTag.ROUTINE,
+            fix_paths=[FixPath.MOBILE_SERVICE],
+            vehicle_alert_code="BRK_w003",
+            customer_message_text="Brake warning detected",
+        )
