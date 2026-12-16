@@ -90,8 +90,8 @@ def test_duplicate_fix_paths_are_rejected():
 
 def test_steering_complaint_with_none_code_is_not_routine():
     """
-    Regression test: A steering safety complaint must not be classified
-    as routine just because the vehicle alert code is NONE.
+    A steering safety complaint must not be classified
+    as routine just because the alert code is NONE.
     """
     with pytest.raises(ValidationError):
         TriageResult(
@@ -117,4 +117,20 @@ def test_safety_alert_code_cannot_be_routine():
             fix_paths=[FixPath.MOBILE_SERVICE],
             vehicle_alert_code="BRK_w003",
             customer_message_text="Brake warning detected",
+        )
+
+
+def test_brake_complaint_msg_10002_with_none_code_is_not_routine():
+    """
+    Regression test for the reviewer's MSG-10002 example.
+    A soft brake pedal must not be classified as routine,
+    even when the alert code is NONE.
+    """
+    with pytest.raises(ValidationError):
+        TriageResult(
+            message_id="MSG-10002",
+            urgency_tag=UrgencyTag.ROUTINE,
+            fix_paths=[FixPath.MOBILE_SERVICE],
+            vehicle_alert_code="NONE",
+            customer_message_text="The brake pedal feels a bit softer.",
         )

@@ -1,5 +1,6 @@
 
 from enum import Enum
+
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -11,6 +12,8 @@ SAFETY_ALERT_CODES = {
     "ABS_w002",
     "ESP_w003",
 }
+
+
 class UrgencyTag(str, Enum):
     SAFETY_URGENT = "safety_urgent"
     SOON = "soon"
@@ -39,7 +42,7 @@ ALLOWED_FIX_PATHS = {
 }
 
 
-# Steering complaints that require safety escalation
+# Steering complaints that must not be classified as routine
 STEERING_SAFETY_TERMS = (
     "heavy steering",
     "unstable steering",
@@ -47,6 +50,36 @@ STEERING_SAFETY_TERMS = (
     "steering feels unstable",
     "steering is heavy",
     "steering is unstable",
+    "steering feels loose",
+    "steering wheel wobbles",
+    "steering wheel shimmy",
+    "pulls to the left",
+    "pulls to the right",
+    "tugs to the left",
+    "tugs to the right",
+    "pull on the wheel",
+)
+
+
+# Brake complaints that must not be classified as routine
+BRAKE_SAFETY_TERMS = (
+    "pedal feels soft",
+    "pedal feels softer",
+    "brake pedal feels soft",
+    "brake pedal feels softer",
+    "softer",
+    "spongy",
+    "sinks",
+    "goes long",
+    "before it bites",
+    "pulls when i brake",
+    "pulls when braking",
+    "drifts when braking",
+    "brake pedal grabs unevenly",
+    "grinding through the brake pedal",
+    "grinds when i stop",
+    "grinding when i stop",
+    "shudder through the pedal",
 )
 
 
@@ -78,12 +111,15 @@ class TriageResult(BaseModel):
 
         message = self.customer_message_text.lower()
 
-        if any(term in message for term in STEERING_SAFETY_TERMS):
-            if self.urgency_tag == UrgencyTag.ROUTINE:
-                raise ValueError(
-                    "Potential steering safety complaints cannot be routine"
-                )
+        safety_terms = STEERING_SAFETY_TERMS + BRAKE_SAFETY_TERMS
 
+        if (
+            self.urgency_tag == UrgencyTag.ROUTINE
+            and any(term in message for term in safety_terms)
+        ):
+            raise ValueError(
+                "Potential brake or steering safety complaints cannot be routine"
+            )
 
         if (
             self.vehicle_alert_code in SAFETY_ALERT_CODES
@@ -94,6 +130,3 @@ class TriageResult(BaseModel):
             )
 
         return self
-
-
-
