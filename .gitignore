@@ -3,3 +3,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .idea/
+.env
+# Private Stage 2 data: customer messages, AI output, human decisions, internal review fields
+outputs/classified.jsonl
+outputs/failed.jsonl
+outputs/human_overrides.jsonl
+outputs/session_labels.jsonl
+outputs/submission_internal.csv
+outputs/review_corrections.jsonl

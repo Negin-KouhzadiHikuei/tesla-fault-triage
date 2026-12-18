@@ -2,11 +2,14 @@
 
 ## About the Project
 
-This project defines how Tesla fault reports can be classified by urgency and assigned to the appropriate service path.
+This project defines how Tesla fault reports are classified by urgency and assigned to a service path.
 
-The main idea is simple: a missing vehicle alert code does not always mean there is no safety issue. The customer's description also matters.
+The main idea: a missing vehicle alert code does not mean there is no safety issue. The customer's description also matters.
 
-The project uses Python and Pydantic to define the data model and validate triage results.
+The project has two stages:
+
+- **Stage 1** defines the data model and validation rules (Pydantic).
+- **Stage 2** applies those rules to a batch of 300 fault messages and produces a submission file.
 
 ## Urgency Levels
 
@@ -33,39 +36,17 @@ The project uses Python and Pydantic to define the data model and validate triag
 | `soon` | `priority_service_center` |
 | `routine` | `mobile_service`, `remote_support` |
 
+The first path in a result is the **primary** path. Further paths are alternatives.
+
 ## Safety Considerations
-
-One important principle of this project is that the vehicle alert code should not be the only factor used to determine urgency.
-
-For example:
 
 - A brake or steering complaint can be safety-related even when the vehicle alert code is `NONE`.
 - The absence of a warning light does not automatically mean the vehicle is safe.
-- A customer's statement such as "no rush" should not reduce the priority of a potential safety issue.
+- A customer's statement such as "no rush" does not reduce the priority of a potential safety issue.
 
-The current model includes validation rules for selected steering-related complaints. It also prevents specific safety-related vehicle alert codes from being classified as `routine`.
+### Safety Alert Codes
 
-## Data Model
-
-The main model is `TriageResult`, defined in `src/models.py`.
-
-It contains the following fields:
-
-| Field | Purpose |
-|---|---|
-| `message_id` | Identifies the original report |
-| `urgency_tag` | Stores the urgency level |
-| `fix_paths` | Lists the selected repair paths |
-| `vehicle_alert_code` | Stores the vehicle alert code |
-| `customer_message_text` | Keeps the customer's original message |
-
-Pydantic validates field types, required values, duplicate repair paths, and whether the selected repair paths match the urgency level.
-
-Additional model-level validation checks selected safety conditions.
-
-## Safety Alert Codes
-
-The following vehicle alert codes are classified as safety-related:
+These codes are safety-related and **can never be assigned `routine`**:
 
 | Code | System |
 |---|---|
@@ -76,71 +57,185 @@ The following vehicle alert codes are classified as safety-related:
 | `ABS_w002` | Anti-lock brake warning |
 | `ESP_w003` | Stability control warning |
 
-**These safety alert codes cannot be assigned the `routine` urgency tag.**
+Brake and steering complaint phrases (for example "pedal feels soft", "sinks", "heavy steering", "pulls to the left") are also blocked from `routine` by the model and the classifier. The full lists are in `src/models.py`.
 
-The model enforces this rule through validation in `src/models.py`.
+## Stage 1: Data Model and Rules
 
-## Key Prompt
+The data model is `TriageResult` in `src/models.py`. It contains:
 
-The following was the main instruction used to create the model:
+| Field | Purpose |
+|---|---|
+| `message_id` | Identifies the original report |
+| `urgency_tag` | Stores the urgency level |
+| `fix_paths` | Lists the selected repair paths |
+| `vehicle_alert_code` | Stores the vehicle alert code |
+| `customer_message_text` | Keeps the customer's original message |
 
-> Create a Python repository with a Pydantic model for Tesla fault triage. Use three urgency tags: `safety_urgent`, `soon`, and `routine`.
->
-> Define four repair paths: `roadside_assistance_towing`, `priority_service_center`, `mobile_service`, and `remote_support`.
->
-> Make sure each urgency level only allows its assigned repair paths. Treat brake, steering, and wheel-related complaints as potential safety issues, even when the vehicle alert code is `NONE`. Missing warning lights or polite language such as "no rush" must not reduce urgency.
->
-> Include validation and tests for valid and invalid combinations. Do not build the full triage application.
+Pydantic validates field types, required values, duplicate repair paths, and whether the repair paths match the urgency level. Model-level validators also enforce the safety alert code and brake/steering complaint rules above.
 
-## My Additional Changes
+Stage 1 tests are in `tests/test_models.py` (10 tests).
 
-After running the initial tests, I added validation for selected steering-related complaints.
+## Stage 2: Classifying the 300-Message Batch
 
-The additional test checks that a report describing heavy or unstable steering cannot be classified as `routine` when the alert code is `NONE`, even if the customer says there is no warning light or that there is no rush.
+### Input
 
-I made this change because our analysis of the November 16 fault messages showed that some safety-related complaints had no vehicle alert code.
+- The batch is the file `data/Overnight Fault Message Batch (16 November 2026).csv` (300 records, unique `message_id`s).
+- The dataset is **synthetic training data, not real customer information**, as stated by the project owner. It is tracked in the repository. The CSV still contains name-like and VIN-fragment columns, which the pipeline does not use.
 
-I also added a safety alert code list containing six codes related to braking, steering assistance, anti-lock braking, and stability control.
+### Privacy rule: what goes to an external model
 
-A new validation rule prevents these six codes from being classified as `routine`.
+Regardless of the dataset's status, the pipeline sends only these fields to an external model:
 
-A dedicated test was added using the `BRK_w003` brake warning code to verify this behavior.
+`message_id`, `vehicle_alert_code`, `message_subject`, `message_text`
+
+Customer names, VIN fragments, and the hand-check columns (`hand_checked`, `hand_checked_safety_fault`) are never sent. They are dropped when the CSV is loaded. Hand-check columns are used only for the offline sanity check.
+
+### How the 300 records were classified
+
+Stage 2 has **two classification sources. They must not be treated as equivalent.**
+
+| Source | Records | How they were produced | Verification |
+|---|---|---|---|
+| OpenRouter free-tier models, via `src/batch_classifier.py` | 21 (`MSG-10001` to `MSG-10020`, plus `MSG-10008` and `MSG-10297`) | Automated: model output, strict JSON parsing, Pydantic validation, safety guards. Empty model responses for `MSG-10008` and `MSG-10297` were retried until they succeeded. | Automated validation, then reviewed against the labeling guide |
+| **Manual labels by Claude Code** (Claude Haiku 5.5, in-session) | **279** (`MSG-10021` to `MSG-10300`, excluding the 21 above) | **Single-reviewer manual process.** One AI reviewer read each record's allow-listed fields and applied `labeling_guide.md`. Labels are in `outputs/session_labels.jsonl` and were written through the same Pydantic and safety validation as model output. | **Not independently verified.** No second reviewer checked these labels. They are not predictions from a validated model and must not be presented as such. |
+
+The 279 manual labels are a single-reviewer classification. They need an independent review before the results are relied on.
+
+### Human review
+
+- Records that were incomplete, truncated, or ambiguous on safety are flagged `review_required = true` with a reason.
+- **46 records are flagged for human review** in the submission (`outputs/submission_internal.csv`). Three earlier flags were corrected by approved review corrections (see below).
+- A truncation check treats a normal closing line such as "Thanks" as complete. A message that is cut off mid-sentence is still flagged.
+
+### Human overrides
+
+Three AI-classified records were corrected by approved human overrides:
+
+| Message | Original AI output | Override |
+|---|---|---|
+| `MSG-10018` | `safety_urgent` / `priority_service_center` | `safety_urgent` / `roadside_assistance_towing` |
+| `MSG-10015` | `soon` / `priority_service_center` (truncation false positive) | `routine` / `mobile_service` |
+| `MSG-10012` | `soon` / `priority_service_center` (brake warning on, pedal lower; inconsistent with MSG-10045 and MSG-10100) | `safety_urgent` / `roadside_assistance_towing`, `priority_service_center` |
+
+Overrides are stored in `outputs/human_overrides.jsonl`. Each override keeps a snapshot of the original AI output, the reason, the approver, and a timestamp. The original rows in `outputs/classified.jsonl` are never changed.
+
+### Decision source
+
+The internal CSV's `decision_source` column has exactly three values:
+
+| Value | Records | Meaning |
+|---|---|---|
+| `ai_pipeline` | 18 | Classified by the OpenRouter pipeline and not overridden |
+| `claude_manual` | 279 | Manually labelled in the Claude Code session |
+| `human_override` | 3 | Urgency or fix path replaced by a human (`MSG-10012`, `MSG-10015`, `MSG-10018`). These were all AI-pipeline records before the override. |
+
+A review-flag correction does not change this value. The three review corrections all apply to manual labels, so they are `claude_manual`.
+
+### Review-flag corrections
+
+Three review flags were corrected through `outputs/review_corrections.jsonl`. These changes touch only `review_required` and `review_reason`. Urgency tags and fix paths are unchanged.
+
+| Message | Correction | Reason recorded |
+|---|---|---|
+| `MSG-10024` | Flag cleared | The stored truncation flag came from an earlier version of the check. The message is complete. |
+| `MSG-10149` | Flag cleared | The stored truncation flag came from an earlier version of the check. The message is complete. Consistent with `MSG-10002` and `MSG-10050`. |
+| `MSG-10091` | Flag kept, reason replaced | Steering pulls to the right during braking; severity and potential safety implications require human review. |
+
+A flag cannot be cleared while a forced reason still applies, such as truncation or a safety keyword on a routine record.
+
+### Outputs
+
+| File | Committed? | Contents |
+|---|---|---|
+| `outputs/submission.csv` | Yes (after approval) | Final result: `message_id, urgency_tag, fix_path`, 300 rows |
+| `outputs/classified.jsonl` | No | All successful results, one per record (300 rows): 21 from the AI pipeline and 279 manual labels, distinguished by `model_used` |
+| `outputs/failed.jsonl` | No | Open failures (currently none) |
+| `outputs/human_overrides.jsonl` | No | Human overrides with original-output snapshots |
+| `outputs/session_labels.jsonl` | No | The 279 manual labels and their review reasons |
+| `outputs/review_corrections.jsonl` | No | Review-flag corrections with snapshots of the fields they replace |
+| `outputs/submission_internal.csv` | No | Submission plus all fix paths, review flags, and `decision_source` (see below) |
+
+Private files contain customer message text or internal review data. They are excluded from Git by `.gitignore`.
+
+### Commands
+
+```bash
+# Offline (no API calls)
+python -m src.batch_classifier --check          # reference cases and hand-check sanity check
+python -m src.batch_classifier --export-csv     # write outputs/submission.csv and the internal CSV
+
+# Recording human overrides and manual labels (no API calls)
+python -m scripts.record_human_overrides        # append the approved overrides (skips existing)
+python -m scripts.record_review_corrections     # append the approved review-flag corrections (skips existing)
+python -m scripts.import_session_labels         # validate and append manual labels
+
+# API classification (requires OPENROUTER_API_KEY in .env; --limit is mandatory)
+python -m src.batch_classifier --limit 20 --dry-run   # show selection, no API call
+python -m src.batch_classifier --limit 20             # classify the next 20 unprocessed records
+python -m src.batch_classifier --retry-failed --limit 20
+```
+
+The classifier never reprocesses a record that already has a successful result, and it never overwrites one.
+
+### Reference cases
+
+These manager-confirmed cases must keep their rule. `--check` reports them:
+
+| Message | Requirement |
+|---|---|
+| `MSG-10002` | Calm brake complaint with alert `NONE` is never `routine` |
+| `MSG-10009` | `EPAS_w202` steering code is never `routine` |
+| `MSG-10016` | `ESP_w003` stability code is never `routine` |
+| `MSG-10297` | `ABS_w002` with truncated text is never `routine` and is flagged for review |
 
 ## Running the Tests
-
-To run the tests locally:
 
 ```bash
 python -m pytest -v
 ```
 
-**Current test result: 9 tests passed.**
+**Current result: 91 tests pass** (10 in `tests/test_models.py`, 81 in `tests/test_batch_classifier.py`). The tests make no network calls; a test fixture blocks sockets.
 
 The tests cover:
 
-- Valid urgency and repair path combinations.
-- Invalid repair path combinations.
-- Empty and duplicate repair paths.
-- Steering safety complaints with no alert code.
-- Safety alert codes that cannot be classified as `routine`.
+- Stage 1: valid and invalid urgency and repair path combinations, empty and duplicate paths, steering complaints with no alert code, and safety alert codes that cannot be `routine`.
+- Stage 2: strict JSON parsing, retries and backoff, failure logging without customer text, input allow-listing, duplicate prevention, the truncation check (sign-offs and genuinely incomplete text), human overrides (original output preserved, validation enforced, no replacement), and export columns.
 
 ## Tools Used
 
 - Python
 - Pydantic
 - pytest
+- requests (OpenRouter client)
 - PyCharm
 
 ## Project Structure
 
 ```text
 Tesla-Triage/
-├── data/
-│   └── Overnight Fault Message Batch (16 November 2026).csv
+├── data/                           # source dataset (synthetic training data)
+├── labeling_guide.md               # labeling rules used by both classifiers
+├── outputs/                        # results; see "Outputs" for what is committed
+├── pytest.ini
+├── requirements.txt
+├── scripts/
+│   ├── check_openrouter_connection.py  # one manual API call, not run by pytest
+│   ├── import_session_labels.py        # validate and append manual labels
+│   ├── record_human_overrides.py       # record approved human overrides
+│   └── record_review_corrections.py    # record approved review-flag corrections
 ├── src/
-│   └── models.py
-├── tests/
-│   └── test_models.py
-├── README.md
-└── requirements.txt
+│   ├── batch_classifier.py         # Stage 2 pipeline and offline checks
+│   └── models.py                   # Stage 1 data model and rules
+└── tests/
+    ├── conftest.py                 # blocks network access during tests
+    ├── test_batch_classifier.py
+    └── test_models.py
 ```
+
+## Known Limitations
+
+- The 279 manual labels have had a single reviewer. They need independent review.
+- `MSG-10012` was classified `soon` by the AI, which was inconsistent with near-identical cases. It has been corrected by a human override (see above); the original output is kept.
+- `MSG-10091` stays flagged for review on steering severity. Its stored reason was replaced; the message itself is complete.
+- The truncation check is a heuristic based on end punctuation and common sign-offs.
+- Routing accuracy has not been checked against real-world repair outcomes.
