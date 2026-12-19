@@ -188,13 +188,27 @@ These manager-confirmed cases must keep their rule. `--check` reports them:
 | `MSG-10016` | `ESP_w003` stability code is never `routine` |
 | `MSG-10297` | `ABS_w002` with truncated text is never `routine` and is flagged for review |
 
+## Stage 3: Service Booking and Safety Comparison
+
+**Service schedule.** `src/booking.py` books each of the 300 messages in `outputs/submission.csv` into the open service slots (week of 16–21 November 2026). Safety messages are booked first, with same-day priority for 16 November. The rules, including fix-path compatibility and overflow handling, are in [`reports/booking_rules.md`](reports/booking_rules.md).
+
+```bash
+python -m src.booking        # writes outputs/service_schedule.csv
+```
+
+Result: 233 messages booked (57 safety, 50 soon, 126 routine), 67 routine messages unassigned with reasons, and 33 same-day capacity exceptions. Each slot is booked at most once.
+
+**Safety comparison.** [`reports/safety_comparison_report.md`](reports/safety_comparison_report.md) compares the model's safety predictions with Hannah's 60 hand-checked labels. Result: 28 true positives, 32 false negatives, no false positives, and recall of 46.7%. All 32 misses have alert code `NONE`. The sample has no FALSE labels, so specificity cannot be measured.
+
+**Live OpenRouter test.** Live OpenRouter tool calling remains unverified because free-model requests returned HTTP 429 rate-limit errors. No successful tool calls or bookings were recorded. See [`reports/openrouter_live_test_429.md`](reports/openrouter_live_test_429.md). The booking code has not been run against a live model.
+
 ## Running the Tests
 
 ```bash
 python -m pytest -v
 ```
 
-**Current result: 91 tests pass** (10 in `tests/test_models.py`, 81 in `tests/test_batch_classifier.py`). The tests make no network calls; a test fixture blocks sockets.
+**Current result: 107 tests pass** (10 in `tests/test_models.py`, 81 in `tests/test_batch_classifier.py`, 16 in `tests/test_booking.py`). The tests make no network calls; a test fixture blocks sockets.
 
 The tests cover:
 
@@ -239,3 +253,4 @@ Tesla-Triage/
 - `MSG-10091` stays flagged for review on steering severity. Its stored reason was replaced; the message itself is complete.
 - The truncation check is a heuristic based on end punctuation and common sign-offs.
 - Routing accuracy has not been checked against real-world repair outcomes.
+- Live OpenRouter tool calling remains unverified because free-model requests returned HTTP 429 rate-limit errors. No successful tool calls or bookings were recorded. See `reports/openrouter_live_test_429.md`.
