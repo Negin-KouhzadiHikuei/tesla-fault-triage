@@ -1,13 +1,14 @@
 # Stage 3 Booking Rules
 
-Implemented in `src/booking.py`. The booking is deterministic Python. No LLM chooses slots.
+Booking is implemented in `src/booking.py`. It is deterministic Python: no LLM selects slots.
 
-## Inputs
+## Inputs and Inventory
 
-- **Messages:** `outputs/submission.csv` (300 rows: `message_id`, `urgency_tag`, `fix_path`). Stage 2 classifications are not changed.
-- **Slots:** the open service slots file for the week of 16–21 November 2026. The file is read only and is not modified. Only slots with `status = open` are eligible.
+- **Messages:** `outputs/submission.csv`, 300 rows (`message_id`, `urgency_tag`, `fix_path`). Stage 2 classifications are not changed.
+- **Slots:** the open service slots file for 16–21 November 2026. Only slots with `status = open` are eligible.
+- **The slot inventory is unchanged.** The file is read only. No slots are added, edited or invented. Results are written to `outputs/service_schedule.csv`.
 
-## Fix Path to Slot Type
+## Compatibility Rules
 
 | Fix path | Compatible slot type(s) |
 |---|---|
@@ -16,45 +17,44 @@ Implemented in `src/booking.py`. The booking is deterministic Python. No LLM cho
 | `mobile_service` | `mobile_service_visit` |
 | `remote_support` | `remote_ota_or_diagnostic` or `support_callback` |
 
-No other slot type is ever used for a message.
-
 ## Priority Order
 
-Messages are booked one at a time in this order:
+Messages are booked in this order: **safety_urgent → soon → routine**. Within each tag, messages are ordered by `message_id`. Each message is processed exactly once.
 
-1. `safety_urgent`
-2. `soon`
-3. `routine`
+## Safety and Soon
 
-Within a tag, messages are ordered by `message_id`. The order is fixed, so results are reproducible.
+- Each message gets the earliest open, unbooked slot of a compatible type.
+- Safety messages are booked for **16 November 2026** first. If no compatible slot is left that day, the message gets the earliest later compatible slot and is flagged `same_day_capacity_exception`.
+- Safety and soon messages **never use the routine fallback**. If no compatible slot remains, they are unassigned with a reason.
 
-## Slot Selection
+## Routine
 
-- Among compatible, open, unbooked slots, the earliest is chosen by date, then start time, then `slot_id`.
-- Each slot is booked at most once. A booked slot is removed from the pool for all later messages.
-- Each message is processed once. A second attempt raises an error.
+Routine messages are booked only after all safety and soon messages are complete.
 
-## Same-Day Rule for Safety
+1. Try the compatible slot types for the fix path. Take the earliest.
+2. If none remains, take the earliest remaining open slot of **any** type. This is the **routine fallback**. It is flagged `routine_fallback_slot_type_exception`, and `exception_reason` states that the booking happened after all safety and soon bookings were completed.
+3. If no open, unbooked slot remains at all, the message is unassigned with a reason.
 
-- Safety messages are booked for **16 November 2026** first, if a compatible slot exists that day.
-- If none is left, the message gets the earliest later compatible slot. It is flagged `same_day_capacity_exception` with a reason.
-- A safety message is never left unassigned while any compatible slot exists.
+The fallback exists because the inventory cannot cover every routine message with a compatible slot. For example, 128 routine messages need mobile service visits, but only 64 such slots exist. Safety and soon messages keep their compatible slots, and routine messages use what is left.
 
-## Unassigned Messages
+## Invariants
 
-A message is `unassigned` only when no compatible open, unbooked slot remains. The row records the fix path and the slot types it needed.
+- Each slot is booked at most once.
+- Each message is booked at most once.
+- Only slots from the original file are used.
+- Every fallback booking is routine and carries the `routine_fallback_slot_type_exception` flag.
+
+## Final Results
+
+| Result | Count |
+|---|---|
+| Messages | 300 |
+| Booked | 300 |
+| Unassigned | 0 |
+| Safety same-day exceptions (`same_day_capacity_exception`) | 33 |
+| Routine fallbacks (`routine_fallback_slot_type_exception`) | 77 |
 
 ## Not Modelled
 
-- Slot duration (60, 90 or 120 minutes) is not used. Each message takes one slot.
+- Slot duration (60, 90 or 120 minutes) is ignored. Each message takes one slot.
 - The slot file has no location field, so `service_center` is not used for matching.
-
-## Result (current run)
-
-| Tag | Booked | Unassigned |
-|---|---|---|
-| `safety_urgent` | 57 | 0 |
-| `soon` | 50 | 0 |
-| `routine` | 126 | 67 |
-
-Same-day capacity exceptions: 33. Output: `outputs/service_schedule.csv`.

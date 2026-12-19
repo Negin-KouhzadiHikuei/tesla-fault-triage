@@ -196,7 +196,7 @@ These manager-confirmed cases must keep their rule. `--check` reports them:
 python -m src.booking        # writes outputs/service_schedule.csv
 ```
 
-Result: 233 messages booked (57 safety, 50 soon, 126 routine), 67 routine messages unassigned with reasons, and 33 same-day capacity exceptions. Each slot is booked at most once.
+Result: all 300 messages booked (57 safety, 50 soon, 193 routine), 33 same-day capacity exceptions, and 77 routine fallback bookings (routine messages assigned to a remaining slot of another type after all safety and soon bookings). Each slot is booked at most once.
 
 **Safety comparison.** [`reports/safety_comparison_report.md`](reports/safety_comparison_report.md) compares the model's safety predictions with Hannah's 60 hand-checked labels. Result: 28 true positives, 32 false negatives, no false positives, and recall of 46.7%. All 32 misses have alert code `NONE`. The sample has no FALSE labels, so specificity cannot be measured.
 

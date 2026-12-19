@@ -84,8 +84,13 @@ def book_message(
     message_id: str,
     urgency_tag: UrgencyTag,
     fix_path: FixPath,
+    allow_fallback: bool = False,
 ) -> ScheduleRow:
-    """Book one message. Call once per message, in priority order."""
+    """Book one message. Call once per message, in priority order.
+
+    allow_fallback lets a routine message take any remaining open slot when no
+    compatible slot is left. It is ignored for safety_urgent and soon.
+    """
     if message_id in state.processed_message_ids:
         raise ValueError(f"{message_id} has already been booked")
     if fix_path not in ALLOWED_FIX_PATHS[urgency_tag]:
@@ -108,6 +113,14 @@ def book_message(
         and s.slot_type in slot_types
         and s.slot_id not in state.booked_slot_ids
     ]
+    fallback = False
+    if not candidates and allow_fallback and urgency_tag == UrgencyTag.ROUTINE:
+        candidates = [
+            s
+            for s in state.slots
+            if s.status == "open" and s.slot_id not in state.booked_slot_ids
+        ]
+        fallback = True
     if not candidates:
         return ScheduleRow(
             **base,
@@ -127,6 +140,13 @@ def book_message(
         exception_reason = (
             f"No compatible slot left on {SAME_DAY.isoformat()}; "
             f"assigned earliest later compatible slot on {slot.slot_date.isoformat()}"
+        )
+    if fallback:
+        exception_flag = "routine_fallback_slot_type_exception"
+        exception_reason = (
+            f"Routine message assigned to remaining {slot.slot_type} slot after all "
+            f"safety and soon bookings were completed; no compatible "
+            f"{' or '.join(slot_types)} slot remained"
         )
 
     state.booked_slot_ids.add(slot.slot_id)
@@ -149,11 +169,21 @@ def build_schedule(
     slots: list[Slot],
     messages: list[tuple[str, UrgencyTag, FixPath]],
 ) -> list[ScheduleRow]:
-    """Book every message in priority order: safety, then soon, then routine."""
+    """Book every message in priority order: safety, then soon, then routine.
+
+    Routine messages come last, so they only use slots left after all safety
+    and soon bookings. Only routine messages may use the any-type fallback.
+    """
     state = BookingState(slots)
     ordered = sorted(messages, key=lambda m: (URGENCY_PRIORITY[m[1]], m[0]))
     return [
-        book_message(state, message_id, urgency, fix_path)
+        book_message(
+            state,
+            message_id,
+            urgency,
+            fix_path,
+            allow_fallback=urgency == UrgencyTag.ROUTINE,
+        )
         for message_id, urgency, fix_path in ordered
     ]
 
@@ -195,11 +225,13 @@ def main() -> None:
     write_schedule(rows, args.out)
 
     booked = sum(r.booking_status == "booked" for r in rows)
-    exceptions = sum(r.exception_flag != "" for r in rows)
+    exceptions = sum(r.exception_flag == "same_day_capacity_exception" for r in rows)
+    fallbacks = sum(r.exception_flag == "routine_fallback_slot_type_exception" for r in rows)
     unassigned = sum(r.booking_status == "unassigned" for r in rows)
     print(f"Messages: {len(rows)}")
     print(f"Booked: {booked}")
     print(f"Same-day capacity exceptions: {exceptions}")
+    print(f"Routine fallback bookings: {fallbacks}")
     print(f"Unassigned: {unassigned}")
     print(f"Wrote {args.out}")
 

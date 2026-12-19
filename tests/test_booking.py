@@ -163,3 +163,94 @@ def test_every_message_is_accounted_for():
 
     assert sorted(r.message_id for r in rows) == ["MSG-1", "MSG-2"]
     assert all(r.booking_status == "booked" or r.exception_reason for r in rows)
+
+
+FALLBACK_FLAG = "routine_fallback_slot_type_exception"
+
+
+def test_routine_falls_back_to_remaining_service_center_bay():
+    slots = [make_slot("S1", slot_type="service_center_bay")]
+    rows = build_schedule(slots, [("MSG-1", UrgencyTag.ROUTINE, FixPath.MOBILE_SERVICE)])
+
+    assert rows[0].booking_status == "booked"
+    assert rows[0].slot_id == "S1"
+    assert rows[0].slot_type == "service_center_bay"
+    assert rows[0].exception_flag == FALLBACK_FLAG
+    assert "after all safety and soon bookings" in rows[0].exception_reason
+
+
+def test_routine_fallback_never_takes_slot_before_safety_and_soon():
+    slots = [make_slot("S1", slot_type="service_center_bay")]
+    messages = [
+        ("MSG-R", UrgencyTag.ROUTINE, FixPath.MOBILE_SERVICE),
+        ("MSG-S", UrgencyTag.SOON, FixPath.PRIORITY_SERVICE_CENTER),
+    ]
+    rows = {r.message_id: r for r in build_schedule(slots, messages)}
+
+    assert rows["MSG-S"].slot_id == "S1"
+    assert rows["MSG-S"].exception_flag == ""
+    assert rows["MSG-R"].booking_status == "unassigned"
+
+
+def test_safety_and_soon_never_use_fallback():
+    slots = [make_slot("S1", slot_type="mobile_service_visit")]
+    messages = [
+        ("MSG-S", UrgencyTag.SAFETY_URGENT, FixPath.ROADSIDE_ASSISTANCE_TOWING),
+        ("MSG-Q", UrgencyTag.SOON, FixPath.PRIORITY_SERVICE_CENTER),
+    ]
+    rows = {r.message_id: r for r in build_schedule(slots, messages)}
+
+    for mid in ("MSG-S", "MSG-Q"):
+        assert rows[mid].booking_status == "unassigned"
+        assert rows[mid].exception_flag == ""
+        assert rows[mid].exception_reason != ""
+
+
+def test_routine_prefers_compatible_slot_over_fallback():
+    slots = [
+        make_slot("S1", slot_type="service_center_bay", time="08:00"),
+        make_slot("S2", slot_type="mobile_service_visit", time="10:00"),
+    ]
+    rows = build_schedule(slots, [("MSG-1", UrgencyTag.ROUTINE, FixPath.MOBILE_SERVICE)])
+
+    assert rows[0].slot_id == "S2"
+    assert rows[0].exception_flag == ""
+
+
+def test_all_messages_booked_when_enough_slots_exist():
+    slots = [
+        make_slot("S1", slot_type="service_center_bay", time="09:00"),
+        make_slot("S2", slot_type="service_center_bay", time="10:00"),
+        make_slot("S3", slot_type="mobile_service_visit"),
+        make_slot("S4", slot_type="remote_ota_or_diagnostic"),
+    ]
+    messages = [
+        ("MSG-1", UrgencyTag.SAFETY_URGENT, FixPath.ROADSIDE_ASSISTANCE_TOWING),
+        ("MSG-2", UrgencyTag.SOON, FixPath.PRIORITY_SERVICE_CENTER),
+        ("MSG-3", UrgencyTag.ROUTINE, FixPath.MOBILE_SERVICE),
+        ("MSG-4", UrgencyTag.ROUTINE, FixPath.REMOTE_SUPPORT),
+    ]
+    rows = build_schedule(slots, messages)
+
+    assert all(r.booking_status == "booked" for r in rows)
+    booked_ids = [r.slot_id for r in rows]
+    assert len(booked_ids) == len(set(booked_ids)) == 4
+
+
+def test_fallback_bookings_are_unique_and_come_from_input():
+    slots = [
+        make_slot("S1", slot_type="mobile_service_visit"),
+        make_slot("S2", slot_type="mobile_service_visit", time="10:00"),
+        make_slot("S3", slot_type="service_center_bay", time="11:00"),
+        make_slot("S4", slot_type="service_center_bay", time="12:00"),
+        make_slot("S5", slot_type="support_callback", time="13:00"),
+    ]
+    messages = [(f"MSG-{i}", UrgencyTag.ROUTINE, FixPath.MOBILE_SERVICE) for i in range(5)]
+    rows = build_schedule(slots, messages)
+    booked = [r for r in rows if r.booking_status == "booked"]
+    booked_ids = [r.slot_id for r in booked]
+
+    assert len(booked) == 5
+    assert len(booked_ids) == len(set(booked_ids))
+    assert set(booked_ids) == {s.slot_id for s in slots}
+    assert sum(r.exception_flag == FALLBACK_FLAG for r in booked) == 3
